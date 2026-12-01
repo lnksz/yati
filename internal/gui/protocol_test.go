@@ -62,8 +62,12 @@ func TestTrayProtocol(t *testing.T) {
 	if err := watcher.Export(fixture, "/StatusNotifierWatcher", watcherName); err != nil {
 		t.Fatal(err)
 	}
-	actions := make(chan int, 8)
-	icon, err := newTray(ctx, func(action int) { actions <- action })
+	type trayAction struct {
+		id    int
+		token string
+	}
+	actions := make(chan trayAction, 8)
+	icon, err := newTray(ctx, func(id int, token string) { actions <- trayAction{id, token} })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,28 +101,33 @@ func TestTrayProtocol(t *testing.T) {
 	if len(layout.Children) != 6 || layout.Children[2].Value().([]any)[1] == nil {
 		t.Fatalf("invalid exported menu: %#v", layout)
 	}
-	if err := client.Object(name, itemPath).CallWithContext(ctx, itemInterface+".Activate", 0, int32(0), int32(0)).Err; err != nil {
+	awaitAction := func(want trayAction) {
+		t.Helper()
+		select {
+		case action := <-actions:
+			if action != want {
+				t.Fatalf("tray action: got %+v, want %+v", action, want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("tray action %d was not delivered", want.id)
+		}
+	}
+	item := client.Object(name, itemPath)
+	if err := item.CallWithContext(ctx, itemInterface+".ProvideXdgActivationToken", 0, "tray-click").Err; err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case action := <-actions:
-		if action != eventActivate {
-			t.Fatal(action)
-		}
-	case <-ctx.Done():
-		t.Fatal("activation not delivered")
+	if err := item.CallWithContext(ctx, itemInterface+".Activate", 0, int32(0), int32(0)).Err; err != nil {
+		t.Fatal(err)
 	}
+	awaitAction(trayAction{eventActivate, "tray-click"})
+	if err := item.CallWithContext(ctx, itemInterface+".SecondaryActivate", 0, int32(0), int32(0)).Err; err != nil {
+		t.Fatal(err)
+	}
+	awaitAction(trayAction{eventActivate, ""})
 	if err := client.Object(name, menuPath).CallWithContext(ctx, menuInterface+".Event", 0, int32(3), "clicked", dbus.MakeVariant(int32(0)), uint32(0)).Err; err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case action := <-actions:
-		if action != eventStop {
-			t.Fatal(action)
-		}
-	case <-ctx.Done():
-		t.Fatal("stop not delivered")
-	}
+	awaitAction(trayAction{eventStop, ""})
 	// Restarting a shell-side tray host must register the existing item again.
 	if _, err := watcher.ReleaseName(watcherName); err != nil {
 		t.Fatal(err)

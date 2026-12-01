@@ -9,7 +9,7 @@ quick-entry window and a StatusNotifierItem/DBusMenu tray icon.
 On Ubuntu 24.04 or newer:
 
 ```sh
-sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev
+sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev libx11-dev
 go build -o yati .
 ./yati gui
 ```
@@ -54,10 +54,17 @@ Customize Shortcuts → Custom Shortcuts:
 /path/to/yati gui
 ```
 
-`yati gui` always shows/focuses the window. `--toggle` hides it if already visible.
-Repeated invocations forward to the existing instance, preserving an unfinished
-description and project. The keyboard shortcut and tray activation reach the
-same window. On Wayland, the compositor controls focus and placement.
+`yati gui`, the keyboard shortcut, and **Open Yati** in the tray bring the
+existing window forward. If an editor or shortcut dialog is open, it receives
+keyboard focus. A visible window keeps its position and your unfinished work.
+`--toggle` hides the window if it is already visible.
+
+On first open and when returning from the tray, Yati centers the window in the
+usable area of the monitor under the pointer. It uses X11 or XWayland when
+available for this placement. In a native Wayland session without XWayland,
+or when launched with `GDK_BACKEND=wayland`, the compositor chooses the
+position. Yati forwards activation tokens from the launcher, tray, and global
+shortcut so the compositor can grant keyboard focus.
 
 The application menu also offers **Set global shortcut…**, using the desktop's
 GlobalShortcuts portal. Assignment happens in the desktop's permission dialog.
@@ -216,12 +223,14 @@ go vet ./...
 sh scripts/test-gui.sh
 ```
 
-The last command needs `xvfb`, `xauth`, `xdotool`, ImageMagick's `import`, and
+The last command needs `xvfb`, `xauth`, `xdotool`, `xmessage` (from
+`x11-utils` on Ubuntu), ImageMagick's `import`, and
 `dbus-run-session`. It launches an isolated display and session bus with a
 synthetic backend, and never contacts Toggl. It verifies keyboard entry,
 continuation with project preservation, stop, tray actions, history, hiding,
-single-instance activation, and remote quit. Screenshots are written under
-`tmp/evidence`; all harness temporaries stay under the repository's `tmp/`.
+window centering, keyboard focus after reactivation, and remote quit.
+Screenshots are written under `tmp/evidence`, and the harness keeps its
+temporary files under the repository's `tmp/`.
 
 After installing the launcher, an optional check against the current desktop's
 real portal verifies application identity and session creation:

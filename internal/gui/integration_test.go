@@ -235,7 +235,7 @@ func TestDesktopInteraction(t *testing.T) {
 	if os.Getenv("YATI_GUI_INTEGRATION") != "1" {
 		t.Skip("run scripts/test-gui.sh for native interaction tests")
 	}
-	for _, name := range []string{"xdotool", "import"} {
+	for _, name := range []string{"xdotool", "xmessage", "import"} {
 		if _, err := exec.LookPath(name); err != nil {
 			t.Skip(name + " unavailable")
 		}
@@ -333,13 +333,32 @@ func TestDesktopInteraction(t *testing.T) {
 		window = strings.TrimSpace(string(output))
 		return err == nil && window != ""
 	})
-	x := func(args ...string) {
+	x := func(args ...string) string {
 		t.Helper()
-		if output, err := exec.CommandContext(ctx, "xdotool", args...).CombinedOutput(); err != nil {
+		output, err := exec.CommandContext(ctx, "xdotool", args...).CombinedOutput()
+		if err != nil {
 			t.Fatalf("xdotool %v: %v\n%s", args, err, output)
 		}
+		return strings.TrimSpace(string(output))
 	}
-	x("windowfocus", "--sync", window)
+	geometry := func() (left, top, width, height int) {
+		t.Helper()
+		var id int
+		out := x("getwindowgeometry", "--shell", window)
+		if _, err := fmt.Sscanf(out, "WINDOW=%d\nX=%d\nY=%d\nWIDTH=%d\nHEIGHT=%d", &id, &left, &top, &width, &height); err != nil {
+			t.Fatalf("window geometry: %q: %v", out, err)
+		}
+		return
+	}
+	var screenWidth, screenHeight int
+	if _, err := fmt.Sscan(x("getdisplaygeometry"), &screenWidth, &screenHeight); err != nil {
+		t.Fatal(err)
+	}
+	centered := func() bool {
+		left, top, width, height := geometry()
+		return left == (screenWidth-width)/2 && top == (screenHeight-height)/2
+	}
+	await("new window centered on the screen", centered)
 	trayName := fmt.Sprintf("org.kde.StatusNotifierItem-%d-1", primary.Process.Pid)
 	launcher := filepath.Join(directory, "data", "applications", applicationID+".desktop")
 	awaitIcon := func(running bool) {
@@ -496,6 +515,29 @@ func TestDesktopInteraction(t *testing.T) {
 		return view().HistoryDetails[currentID] != detail
 	})
 	screenshot("history")
+	x("windowmove", "--sync", window, "40", "65")
+	other := exec.CommandContext(ctx, "xmessage", "-name", "yati-focus-test", "Another application")
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = other.Process.Kill()
+		_ = other.Wait()
+	}()
+	otherWindow := x("search", "--sync", "--onlyvisible", "--classname", "^yati-focus-test$")
+	x("windowfocus", "--sync", otherWindow)
+	if err := launch("open").Run(); err != nil {
+		t.Fatal(err)
+	}
+	await("opening visible Yati takes keyboard focus back", func() bool {
+		return x("getwindowfocus") == window
+	})
+	if left, top, _, _ := geometry(); left != 40 || top != 65 {
+		t.Fatalf("activating visible Yati moved it to %d,%d", left, top)
+	}
+	if page := view().Page; page != "history" {
+		t.Fatalf("activating visible Yati switched to %s", page)
+	}
 	x("key", "--clearmodifiers", "Escape")
 	await("Escape hides window", func() bool {
 		out, _ := exec.CommandContext(ctx, "xdotool", "search", "--onlyvisible", "--name", "^Yati$").Output()
@@ -507,6 +549,9 @@ func TestDesktopInteraction(t *testing.T) {
 	await("second launch presents existing window", func() bool {
 		out, _ := exec.CommandContext(ctx, "xdotool", "search", "--onlyvisible", "--name", "^Yati$").Output()
 		return strings.TrimSpace(string(out)) == window
+	})
+	await("reopened window centered and focused", func() bool {
+		return centered() && x("getwindowfocus") == window
 	})
 	// The tray uses the same controller, including disabled-state checks.
 	if err := conn.Object(trayName, menuPath).CallWithContext(ctx, menuInterface+".Event", 0, int32(3), "clicked", dbus.MakeVariant(int32(0)), uint32(0)).Err; err != nil {
@@ -525,7 +570,11 @@ func TestDesktopInteraction(t *testing.T) {
 	await("stop before continue from help", func() bool { v := view(); return !v.Busy && v.Current == nil })
 	x("key", "--clearmodifiers", "question")
 	await("open help for continue shortcut", func() bool { return view().ShortcutsVisible })
-	x("windowfocus", "--sync", helpWindow)
+	x("windowfocus", "--sync", otherWindow)
+	if err := conn.Object(trayName, itemPath).CallWithContext(ctx, itemInterface+".Activate", 0, int32(0), int32(0)).Err; err != nil {
+		t.Fatal(err)
+	}
+	await("tray activation focuses the open dialog", func() bool { return x("getwindowfocus") == helpWindow })
 	x("key", "--clearmodifiers", "ctrl+shift+c")
 	await("continue last shortcut works while help is open", func() bool {
 		v := view()

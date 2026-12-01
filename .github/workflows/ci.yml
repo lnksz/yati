@@ -21,7 +21,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libgtk-4-dev libadwaita-1-dev fish \
-            xvfb xauth xdotool imagemagick dbus-daemon
+            xvfb xauth xdotool x11-utils imagemagick dbus-daemon
 
       - name: Format
         run: test -z "$(gofmt -l .)"

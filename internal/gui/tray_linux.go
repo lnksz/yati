@@ -28,8 +28,9 @@ type tray struct {
 	cancel         context.CancelFunc
 	conn           *dbus.Conn
 	props          *prop.Properties
-	action         func(int)
+	action         func(int, string)
 	mu             sync.RWMutex
+	pendingToken   string
 	state          tracker.Snapshot
 	busy           bool
 	revision       uint32
@@ -98,7 +99,7 @@ type menuEvent struct {
 	Timestamp uint32
 }
 
-func newTray(parent context.Context, action func(int)) (*tray, error) {
+func newTray(parent context.Context, action func(int, string)) (*tray, error) {
 	conn, err := dbus.ConnectSessionBus()
 	if err != nil {
 		return nil, err
@@ -233,13 +234,28 @@ func (t *tray) emit(path dbus.ObjectPath, signal string, values ...any) {
 	}
 }
 
-func (i *trayItem) Activate(_, _ int32) *dbus.Error { i.owner.action(eventActivate); return nil }
-func (i *trayItem) SecondaryActivate(_, _ int32) *dbus.Error {
-	i.owner.action(eventActivate)
+func (i *trayItem) ProvideXdgActivationToken(token string) *dbus.Error {
+	i.owner.mu.Lock()
+	i.owner.pendingToken = token
+	i.owner.mu.Unlock()
 	return nil
 }
-func (i *trayItem) ContextMenu(_, _ int32) *dbus.Error   { return nil }
-func (i *trayItem) Scroll(_ int32, _ string) *dbus.Error { return nil }
+
+func (t *tray) takeActivationToken() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	token := t.pendingToken
+	t.pendingToken = ""
+	return token
+}
+
+func (i *trayItem) Activate(_, _ int32) *dbus.Error {
+	i.owner.action(eventActivate, i.owner.takeActivationToken())
+	return nil
+}
+func (i *trayItem) SecondaryActivate(x, y int32) *dbus.Error { return i.Activate(x, y) }
+func (i *trayItem) ContextMenu(_, _ int32) *dbus.Error       { return nil }
+func (i *trayItem) Scroll(_ int32, _ string) *dbus.Error     { return nil }
 
 // Numeric event constants match bridge.h; no C types cross the D-Bus boundary.
 const (
@@ -322,22 +338,23 @@ func (m *trayMenu) Event(id int32, event string, _ dbus.Variant, _ uint32) *dbus
 		return nil
 	}
 	t := m.owner
+	token := t.takeActivationToken()
 	t.mu.RLock()
 	busy, running, continuable := t.busy, t.state.Current != nil, tracker.LastStopped(t.state) != nil
 	t.mu.RUnlock()
 	switch id {
 	case 2:
-		t.action(eventActivate)
+		t.action(eventActivate, token)
 	case 3:
 		if !busy && running {
-			t.action(eventStop)
+			t.action(eventStop, "")
 		}
 	case 4:
 		if !busy && continuable {
-			t.action(eventContinue)
+			t.action(eventContinue, "")
 		}
 	case 6:
-		t.action(eventQuit)
+		t.action(eventQuit, "")
 	}
 	return nil
 }

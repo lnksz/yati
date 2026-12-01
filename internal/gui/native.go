@@ -3,7 +3,7 @@
 package gui
 
 /*
-#cgo pkg-config: gtk4 libadwaita-1
+#cgo pkg-config: gtk4 libadwaita-1 x11
 #include <stdlib.h>
 #include "bridge.h"
 */
@@ -141,7 +141,9 @@ func (a *desktopApp) event(action, index int, text string) {
 		C.yati_set_autostart(truth(AutostartEnabled()))
 		if !a.options.NoTray {
 			var err error
-			a.tray, err = newTray(a.ctx, func(action int) { C.yati_post(C.int(action), nil) })
+			a.tray, err = newTray(a.ctx, func(action int, token string) {
+				ctext(token, func(text *C.char) { C.yati_post(C.int(action), text) })
+			})
 			if err != nil {
 				_, _ = fmt.Fprintf(a.stderr, "Tray unavailable: %v\n", err)
 			}

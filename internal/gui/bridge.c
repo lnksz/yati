@@ -3,6 +3,9 @@
 #include "bridge.h"
 #include <adwaita.h>
 #include <stdint.h>
+#ifdef GDK_WINDOWING_X11
+#include <gdk/x11/gdkx.h>
+#endif
 
 // Only this adapter owns GTK objects. Go owns application state and I/O.
 extern void yati_go_event(int action, int index, char *text);
@@ -551,18 +554,84 @@ static void startup(GApplication *application, gpointer data) {
     event(YATI_STARTUP, 0, "");
 }
 
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+#ifdef GDK_WINDOWING_X11
+static void center_x11_window(GdkSurface *surface) {
+    Display *xdisplay = GDK_SURFACE_XDISPLAY(surface);
+    Window xid = GDK_SURFACE_XID(surface);
+    XWindowAttributes attrs;
+    if (!XGetWindowAttributes(xdisplay, xid, &attrs)) return;
+
+    GdkDisplay *display = gdk_surface_get_display(surface);
+    int scale = gdk_surface_get_scale_factor(surface);
+    GdkRectangle area = {0, 0, WidthOfScreen(attrs.screen) / scale, HeightOfScreen(attrs.screen) / scale};
+    GdkMonitor *primary = gdk_x11_display_get_primary_monitor(display);
+    if (primary) gdk_x11_monitor_get_workarea(primary, &area);
+
+    Window root, child;
+    int pointer_x, pointer_y, window_x, window_y;
+    unsigned int mask;
+    if (XQueryPointer(xdisplay, attrs.root, &root, &child, &pointer_x, &pointer_y,
+                      &window_x, &window_y, &mask)) {
+        GListModel *monitors = gdk_display_get_monitors(display);
+        for (guint i = 0; i < g_list_model_get_n_items(monitors); i++) {
+            g_autoptr(GdkMonitor) monitor = g_list_model_get_item(monitors, i);
+            GdkRectangle bounds;
+            gdk_monitor_get_geometry(monitor, &bounds);
+            if (gdk_rectangle_contains_point(&bounds, pointer_x / scale, pointer_y / scale)) {
+                gdk_x11_monitor_get_workarea(monitor, &area);
+                break;
+            }
+        }
+    }
+
+    XMoveWindow(xdisplay, xid,
+                area.x * scale + MAX(0, (area.width * scale - attrs.width) / 2),
+                area.y * scale + MAX(0, (area.height * scale - attrs.height) / 2));
+}
+#endif
+
+static void present_window(GtkWindow *target, gboolean center) {
+#ifdef GDK_WINDOWING_X11
+    if (GDK_IS_X11_DISPLAY(gtk_widget_get_display(GTK_WIDGET(target)))) {
+        gtk_widget_realize(GTK_WIDGET(target));
+        GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(target));
+        // A tray or remote command has no local input event to timestamp the focus request.
+        gtk_window_present_with_time(target, gdk_x11_get_server_time(surface));
+        if (center) center_x11_window(surface);
+        return;
+    }
+#endif
+    gtk_window_present(target);
+}
+G_GNUC_END_IGNORE_DEPRECATIONS
+
 void yati_present(const char *token) {
-    yati_set_connection(0);
-    if (token && *token) gtk_window_set_startup_id(window, token);
-    gtk_window_present(window);
-    gtk_widget_grab_focus(search);
+    GtkWindow *target = gtk_application_get_active_window(GTK_APPLICATION(app));
+    if (!target || !gtk_window_get_modal(target) || !gtk_widget_get_visible(GTK_WIDGET(target)))
+        target = window;
+
+    gboolean opening = target == window && !gtk_widget_get_visible(GTK_WIDGET(window));
+    if (opening) yati_set_connection(0);
+    if (token && *token) gtk_window_set_startup_id(target, token);
+    present_window(target, opening);
+    if (opening) gtk_widget_grab_focus(search);
     if (!clock_source) clock_source = g_timeout_add_seconds(1, tick, NULL);
 }
 
 static void activate(GApplication *application, gpointer data) {
     (void)application; (void)data;
-    yati_present(NULL);
     event(YATI_ACTIVATE, 0, "");
+}
+
+static int local_options(GApplication *application, GVariantDict *options, gpointer data) {
+    (void)application; (void)data;
+    // Older GTK versions only forward startup IDs from clients with an open display.
+    const char *token = g_getenv("XDG_ACTIVATION_TOKEN");
+    if (!token || !*token) token = g_getenv("DESKTOP_STARTUP_ID");
+    if (token && *token && g_utf8_validate(token, -1, NULL))
+        g_variant_dict_insert(options, "activation-token", "s", token);
+    return -1;
 }
 
 static int command_line(GApplication *application, GApplicationCommandLine *command, gpointer data) {
@@ -573,16 +642,23 @@ static int command_line(GApplication *application, GApplicationCommandLine *comm
     } else if (g_variant_dict_contains(options, "toggle") && gtk_widget_get_visible(GTK_WIDGET(window))) {
         yati_hide();
     } else if (!g_variant_dict_contains(options, "background")) {
-        g_application_activate(application);
+        const char *token = NULL;
+        g_variant_dict_lookup(options, "activation-token", "&s", &token);
+        event(YATI_ACTIVATE, 0, token);
     }
     return 0;
 }
 
 int yati_run(int argc, char **argv) {
+#ifdef GDK_WINDOWING_X11
+    // XWayland also supports per-window placement. GDK_BACKEND takes precedence.
+    gdk_set_allowed_backends("x11,*");
+#endif
     app = adw_application_new("io.github.kristof.yati", G_APPLICATION_HANDLES_COMMAND_LINE);
     g_application_add_main_option(G_APPLICATION(app), "background", 0, 0, G_OPTION_ARG_NONE, "Start in the tray", NULL);
     g_application_add_main_option(G_APPLICATION(app), "toggle", 0, 0, G_OPTION_ARG_NONE, "Toggle the quick-entry window", NULL);
     g_application_add_main_option(G_APPLICATION(app), "quit", 0, 0, G_OPTION_ARG_NONE, "Quit the resident app", NULL);
+    g_signal_connect(app, "handle-local-options", G_CALLBACK(local_options), NULL);
     g_signal_connect(app, "startup", G_CALLBACK(startup), NULL);
     g_signal_connect(app, "activate", G_CALLBACK(activate), NULL);
     g_signal_connect(app, "command-line", G_CALLBACK(command_line), NULL);
